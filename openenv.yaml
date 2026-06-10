@@ -1,0 +1,42 @@
+name: "WarehouseInventoryManagement"
+version: "1.0.0"
+description: "A production-grade environment simulating warehouse order fulfillment and supply chain management. Agents must manage inventory, reorders, and storage costs."
+tags:
+  - logistics
+  - optimization
+  - pydantic
+  - supply-chain
+
+observation_schema:
+  type: "object"
+  properties:
+    day: {type: "integer"}
+    inventory: {type: "object"}
+    pending_orders: {type: "array"}
+    upcoming_deliveries: {type: "array"}
+    active_events: {type: "array"}
+    balance: {type: "number"}
+    warehouse_capacity: {type: "number"}
+    current_occupancy: {type: "number"}
+
+action_schema:
+  type: "object"
+  properties:
+    action_type: {type: "string", enum: ["fulfill_order", "reorder_stock", "wait"]}
+    order_id: {type: "string"}
+    product_id: {type: "string"}
+    quantity: {type: "integer"}
+
+tasks:
+  - id: "task_1"
+    name: "Basic Fulfillment"
+    difficulty: "Easy"
+  - id: "task_2"
+    name: "Supply Chain Startup"
+    difficulty: "Medium"
+  - id: "task_3"
+    name: "Luxury Logistics"
+    difficulty: "Hard"
+  - id: "task_4"
+    name: "Expert: Black Swan"
+    difficulty: "Expert"
