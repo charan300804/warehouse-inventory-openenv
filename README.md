@@ -1,10 +1,9 @@
 # 🏭 Warehouse Inventory Management OpenEnv
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688?logo=fastapi)](https://fastapi.tiangolo.com/)
-[![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?logo=pydantic)](https://docs.pydantic.dev/)
-[![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker)](https://www.docker.com/)
-[![GitHub](https://img.shields.io/badge/GitHub-charan300804%2Fwarehouse--inventory--openenv-181717?logo=github)](https://github.com/charan300804/warehouse-inventory-openenv)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python&style=for-the-badge)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+
+
 
 A **production-grade OpenEnv environment** for training and evaluating AI agents in a real-world logistics simulation.
 
