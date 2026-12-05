@@ -1,38 +1,119 @@
 """
-Baseline Agent for the Warehouse Inventory Management OpenEnv.
+Baseline Agents for the Warehouse Inventory Management OpenEnv.
 
-This agent uses GPT-4o to decide actions at each step of the simulation.
-It calls the local OpenEnv server (http://localhost:8000 by default) and the
-OpenAI Chat Completions API.
+Provides:
+1. HeuristicBaselineAgent: A deterministic, API-key-free rule-based logistics baseline
+   supporting both single-warehouse and multi-warehouse observations.
+2. BaselineAgent: The original GPT-4o LLM-powered agent (requires OPENAI_API_KEY).
 
 Usage:
-    export OPENAI_API_KEY='sk-...'
-    python baseline.py
+    # Local heuristic baseline (no API key required):
+    python baseline.py --mode heuristic
 
-Environment variables:
-    OPENAI_API_KEY  Required. Your OpenAI API key.
-    ENV_URL         Optional. The base URL of the OpenEnv server (default: http://localhost:8000).
+    # GPT-4o LLM baseline against running OpenEnv server:
+    export OPENAI_API_KEY='sk-...'
+    python baseline.py --mode llm
 """
 
-import os
+import argparse
 import json
+import os
 import sys
 import time
+from typing import Dict, Optional
+
 import requests
-from typing import Optional
-from models import Observation, Action, ActionType
 
+from environment import WarehouseEnv
+from models import Action, ActionType, Observation
+from tasks import WarehouseGrader, create_tasks
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
 BASE_URL: str = os.getenv("ENV_URL", "http://localhost:8000")
 OPENAI_API_KEY: Optional[str] = os.getenv("OPENAI_API_KEY")
-REQUEST_TIMEOUT: int = 30  # seconds
+REQUEST_TIMEOUT: int = 30
 
 
 # ---------------------------------------------------------------------------
-# Baseline Agent
+# Heuristic Baseline Agent (No external API keys required)
+# ---------------------------------------------------------------------------
+
+class HeuristicBaselineAgent:
+    """
+    Myopic rule-based baseline agent (no external API keys required).
+
+    Decision rules:
+    1. Fulfill the first feasible pending order (earliest deadline first).
+    2. For the earliest-deadline unfulfillable order, if (stock + in_transit < needed),
+       reorder the full order quantity (if affordable).
+    3. Otherwise wait.
+    """
+
+    def get_action(self, observation: Observation) -> Action:
+        if not observation.pending_orders:
+            return Action(action_type=ActionType.WAIT)
+
+        # 1. Try to fulfill any feasible order (ordered by deadline)
+        sorted_orders = sorted(observation.pending_orders, key=lambda o: (o.deadline, o.id))
+        for order in sorted_orders:
+            if observation.warehouses:
+                if order.warehouse_id:
+                    avail = observation.warehouses.get(order.warehouse_id, {}).get(order.product_id, 0)
+                    if avail >= order.quantity:
+                        return Action(
+                            action_type=ActionType.FULFILL_ORDER,
+                            order_id=order.id,
+                            warehouse_id=order.warehouse_id,
+                        )
+                else:
+                    for wh, inv in observation.warehouses.items():
+                        if inv.get(order.product_id, 0) >= order.quantity:
+                            return Action(
+                                action_type=ActionType.FULFILL_ORDER,
+                                order_id=order.id,
+                                warehouse_id=wh,
+                            )
+            else:
+                if observation.inventory.get(order.product_id, 0) >= order.quantity:
+                    return Action(action_type=ActionType.FULFILL_ORDER, order_id=order.id)
+
+        # 2. Reorder for the earliest-deadline unfulfillable order if not already in transit
+        for order in sorted_orders:
+            wh = order.warehouse_id
+            if observation.warehouses and not wh:
+                wh = next(iter(observation.warehouses))
+
+            if observation.warehouses and wh:
+                on_hand = observation.warehouses.get(wh, {}).get(order.product_id, 0)
+                in_transit = sum(
+                    d.quantity
+                    for d in observation.upcoming_deliveries
+                    if d.product_id == order.product_id and d.warehouse_id == wh
+                )
+            else:
+                on_hand = observation.inventory.get(order.product_id, 0)
+                in_transit = sum(
+                    d.quantity
+                    for d in observation.upcoming_deliveries
+                    if d.product_id == order.product_id
+                )
+
+            deficit = order.quantity - (on_hand + in_transit)
+            if deficit > 0:
+                unit_cost = WarehouseEnv.PRODUCTS[order.product_id].base_cost
+                # Myopic order-up-to-order quantity
+                if observation.balance >= unit_cost * deficit:
+                    return Action(
+                        action_type=ActionType.REORDER_STOCK,
+                        product_id=order.product_id,
+                        quantity=deficit,
+                        warehouse_id=wh,
+                    )
+
+        return Action(action_type=ActionType.WAIT)
+
+
+# ---------------------------------------------------------------------------
+# LLM Baseline Agent (GPT-4o)
 # ---------------------------------------------------------------------------
 
 class BaselineAgent:
@@ -40,7 +121,7 @@ class BaselineAgent:
     An LLM-powered agent that queries GPT-4o for each action decision.
 
     The agent is given the full observation (day, inventory, balance, orders,
-    deliveries, events) and must return one of three actions in JSON format.
+    deliveries, events) and must return an action in JSON format.
     """
 
     def __init__(self, api_key: str):
@@ -53,10 +134,6 @@ class BaselineAgent:
     def get_action(self, observation: Observation) -> Action:
         """
         Query GPT-4o with the current observation and return a parsed Action.
-
-        Raises:
-            requests.HTTPError: If the OpenAI API returns a non-2xx status.
-            ValueError: If the API response cannot be parsed as a valid Action.
         """
         prompt = f"""You are a warehouse inventory manager agent. Your goal is to maximize profit.
 
@@ -66,6 +143,7 @@ Balance: ${observation.balance:.2f}
 Warehouse Capacity: {observation.warehouse_capacity} cubic units
 Current Occupancy: {observation.current_occupancy:.1f} cubic units
 Inventory: {json.dumps(observation.inventory, indent=2)}
+Warehouses: {json.dumps(observation.warehouses, indent=2)}
 
 Pending Orders (fulfill these to earn revenue):
 {json.dumps([o.model_dump() for o in observation.pending_orders], indent=2)}
@@ -92,14 +170,9 @@ Last Message: {observation.message}
 === INSTRUCTIONS ===
 Choose exactly ONE action. Respond ONLY with a JSON object matching one of:
   {{"action_type": "fulfill_order", "order_id": "<id>"}}
-  {{"action_type": "reorder_stock", "product_id": "<widget_a|widget_b|widget_c>", "quantity": <positive_int>}}
+  {{"action_type": "reorder_stock", "product_id": "<widget_a|widget_b|widget_c>", "quantity": <positive_int>, "warehouse_id": "<optional>"}}
+  {{"action_type": "transfer_stock", "product_id": "<widget_a|widget_b|widget_c>", "quantity": <positive_int>, "warehouse_id": "<src>", "target_warehouse_id": "<dst>"}}
   {{"action_type": "wait"}}
-
-Strategy tips:
-- Fulfill orders you have stock for ASAP (esp. those with tight deadlines).
-- Reorder early enough to account for lead times.
-- WAIT when waiting for deliveries or no good action is available.
-- Don't reorder more than you can store (check capacity vs occupancy).
 """
 
         payload = {
@@ -109,7 +182,7 @@ Strategy tips:
                 {"role": "user", "content": prompt},
             ],
             "response_format": {"type": "json_object"},
-            "temperature": 0.2,  # Low temp for consistent decision-making
+            "temperature": 0.2,
         }
 
         response = requests.post(
@@ -124,18 +197,52 @@ Strategy tips:
 
         try:
             action_data = json.loads(content)
-            # Remove None/null fields before parsing to avoid validation noise
             action_data = {k: v for k, v in action_data.items() if v is not None}
             return Action(**action_data)
         except (json.JSONDecodeError, TypeError, ValueError) as e:
             print(f"  [WARN] Could not parse action from LLM response: {content!r}. Error: {e}")
-            print("  [WARN] Defaulting to WAIT action.")
             return Action(action_type=ActionType.WAIT)
 
 
 # ---------------------------------------------------------------------------
-# Evaluation loop
+# Evaluation helpers
 # ---------------------------------------------------------------------------
+
+def evaluate_heuristic_local(seed: Optional[int] = None) -> Dict[str, Dict[str, float]]:
+    """Run HeuristicBaselineAgent locally across all tasks without external APIs."""
+    agent = HeuristicBaselineAgent()
+    tasks = create_tasks()
+    results: Dict[str, Dict[str, float]] = {}
+
+    for task in tasks:
+        env = WarehouseEnv(initial_state=task.initial_state, max_steps=task.max_steps, seed=seed)
+        obs = env.reset()
+        done = False
+        total_reward = 0.0
+        steps = 0
+
+        while not done and steps < task.max_steps:
+            action = agent.get_action(obs)
+            obs, reward, done, _ = env.step(action)
+            total_reward += reward
+            steps += 1
+
+        final_state = env.state()
+        score = WarehouseGrader.grade(task, final_state)
+        total_orders = max(len(task.initial_state.pending_orders), final_state.total_orders_seen)
+        fill_rate = final_state.fulfilled_orders_count / total_orders if total_orders > 0 else 1.0
+
+        results[task.id] = {
+            "score": score,
+            "total_reward": round(total_reward, 2),
+            "total_profit": round(final_state.total_profit, 2),
+            "fill_rate": round(fill_rate, 4),
+            "over_capacity_penalties": round(final_state.over_capacity_penalties, 2),
+            "steps": steps,
+        }
+
+    return results
+
 
 def _server_get(path: str) -> dict:
     """GET request to the OpenEnv server with error handling."""
@@ -164,86 +271,60 @@ def _server_post(path: str, **kwargs) -> dict:
         sys.exit(1)
 
 
-def run_evaluation():
-    """Run the baseline agent against all available tasks and print a score summary."""
+def run_llm_evaluation() -> Dict[str, float]:
+    """Run the GPT-4o baseline agent against a running OpenEnv server."""
     if not OPENAI_API_KEY:
         print("[ERROR] OPENAI_API_KEY is not set.")
-        print("        Run: export OPENAI_API_KEY='your-key-here'")
+        print("        Use --mode heuristic for local offline evaluation, or export OPENAI_API_KEY.")
         sys.exit(1)
 
     agent = BaselineAgent(OPENAI_API_KEY)
-
-    # Fetch available tasks
     tasks_data = _server_get("/tasks")
     task_ids = [t["id"] for t in tasks_data["tasks"]]
-    print(f"Found {len(task_ids)} tasks: {task_ids}\n")
-
-    results = {}
+    results: Dict[str, float] = {}
 
     for task_id in task_ids:
-        print(f"{'=' * 60}")
-        print(f"  Task: {task_id}")
-        print(f"{'=' * 60}")
-
-        # Reset the environment
         obs_data = _server_post(f"/reset?task_id={task_id}")
         obs = Observation(**obs_data)
-
         done = False
         steps = 0
-        max_steps = 100  # Safety cap
 
-        while not done and steps < max_steps:
-            print(f"  Step {steps:>3} | Day {obs.day:>3} | Balance ${obs.balance:>10.2f} | "
-                  f"Pending orders: {len(obs.pending_orders)} | "
-                  f"Deliveries: {len(obs.upcoming_deliveries)}")
-
-            # Get action from LLM agent
+        while not done and steps < 100:
             try:
                 action = agent.get_action(obs)
-            except requests.HTTPError as e:
-                print(f"  [ERROR] OpenAI API call failed: {e}. Defaulting to WAIT.")
-                action = Action(action_type=ActionType.WAIT)
-            except Exception as e:
-                print(f"  [ERROR] Unexpected error during action selection: {e}. Defaulting to WAIT.")
+            except Exception:
                 action = Action(action_type=ActionType.WAIT)
 
-            print(f"         → Action: {action.action_type.value}"
-                  + (f" | order_id={action.order_id}" if action.order_id else "")
-                  + (f" | product_id={action.product_id}, qty={action.quantity}" if action.product_id else ""))
-
-            # Send action to environment
             step_resp = _server_post("/step", json=action.model_dump(mode="json"))
             obs = Observation(**step_resp["observation"])
             done = step_resp["done"]
             steps += 1
-
-            # Small delay to avoid hammering APIs
             time.sleep(0.1)
 
-        # Fetch final score
         score_resp = _server_get("/grader")
-        score = score_resp["score"]
-        print(f"\n  ✅ Task {task_id} finished in {steps} steps.")
-        print(f"     Score:          {score:.4f}")
-        print(f"     Total Profit:   ${score_resp.get('total_profit', 0):.2f}")
-        print(f"     Target Profit:  ${score_resp.get('target_profit', 0):.2f}")
-        fd = score_resp.get("fulfillment_details", {})
-        print(f"     Fulfilled:      {fd.get('fulfilled_orders', '?')}/{fd.get('total_orders', '?')} orders\n")
+        results[task_id] = score_resp["score"]
+        print(f"  {task_id}: score={score_resp['score']:.4f}, profit=${score_resp.get('total_profit', 0):.2f}")
 
-        results[task_id] = score
+    return results
 
-    # Summary
-    print(f"\n{'=' * 60}")
-    print("  FINAL RESULTS")
-    print(f"{'=' * 60}")
-    for task_id, score in results.items():
-        bar = "█" * int(score * 20) + "░" * (20 - int(score * 20))
-        print(f"  {task_id}: [{bar}] {score:.4f}")
-    avg = sum(results.values()) / len(results) if results else 0
-    print(f"\n  Average Score: {avg:.4f}")
-    print(json.dumps(results, indent=2))
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Warehouse OpenEnv Baseline Agent")
+    parser.add_argument(
+        "--mode",
+        choices=["heuristic", "llm"],
+        default="heuristic" if not OPENAI_API_KEY else "llm",
+        help="Evaluation mode: local heuristic (no API key) or GPT-4o LLM.",
+    )
+    parser.add_argument("--seed", type=int, default=None, help="Optional RNG seed for stochastic tasks.")
+    args = parser.parse_args()
+
+    if args.mode == "heuristic":
+        results = evaluate_heuristic_local(seed=args.seed)
+        print(json.dumps(results, indent=2))
+    else:
+        run_llm_evaluation()
 
 
 if __name__ == "__main__":
-    run_evaluation()
+    main()

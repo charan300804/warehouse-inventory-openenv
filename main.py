@@ -1,9 +1,11 @@
-from fastapi import FastAPI, HTTPException, Body
+from typing import Optional
+
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from typing import List, Optional
-from models import Action, Observation, State, Task
+
 from environment import WarehouseEnv
-from tasks import create_tasks, WarehouseGrader
+from models import Action, Observation, Task
+from tasks import WarehouseGrader, create_tasks
 
 app = FastAPI(
     title="Warehouse Inventory Management OpenEnv",
@@ -59,13 +61,14 @@ def list_tasks():
 
 
 @app.post("/reset", summary="Reset the environment for a specific task", response_model=Observation)
-def reset(task_id: str):
+def reset(task_id: str, seed: Optional[int] = None):
     """
     Initialise (or re-initialise) the environment for the given task_id.
     Returns the initial observation.
 
     Args:
-        task_id: One of task_1 | task_2 | task_3 | task_4
+        task_id: One of task_1 | task_2 | task_3 | task_4 | task_5 | task_6
+        seed: Optional RNG seed for stochastic episodes.
     """
     global _env, _current_task
 
@@ -78,7 +81,7 @@ def reset(task_id: str):
         )
 
     _current_task = task
-    _env = WarehouseEnv(initial_state=task.initial_state, max_steps=task.max_steps)
+    _env = WarehouseEnv(initial_state=task.initial_state, max_steps=task.max_steps, seed=seed)
     obs = _env.reset()
     return obs
 
@@ -91,7 +94,8 @@ def step(action: Action = Body(...)):
 
     The request body must be a JSON object with an `action_type` field:
     - `{"action_type": "fulfill_order", "order_id": "<id>"}`
-    - `{"action_type": "reorder_stock", "product_id": "<id>", "quantity": <int>}`
+    - `{"action_type": "reorder_stock", "product_id": "<id>", "quantity": <int>, "warehouse_id": "<optional>"}`
+    - `{"action_type": "transfer_stock", "product_id": "<id>", "quantity": <int>, "warehouse_id": "<src>", "target_warehouse_id": "<dst>"}`
     - `{"action_type": "wait"}`
     """
     if _env is None:
@@ -141,6 +145,12 @@ def grader():
 
     current_state = _env.state()
     score = WarehouseGrader.grade(_current_task, current_state)
+    total_orders = max(len(_current_task.initial_state.pending_orders), current_state.total_orders_seen)
+    fulfilled_orders = (
+        current_state.fulfilled_orders_count
+        if (current_state.fulfilled_orders_count > 0 or current_state.expired_orders_count > 0)
+        else total_orders - len(current_state.pending_orders)
+    )
     return {
         "score": score,
         "task_id": _current_task.id,
@@ -148,9 +158,10 @@ def grader():
         "total_profit": current_state.total_profit,
         "target_profit": _current_task.target_profit,
         "fulfillment_details": {
-            "total_orders": len(_current_task.initial_state.pending_orders),
+            "total_orders": total_orders,
             "remaining_orders": len(current_state.pending_orders),
-            "fulfilled_orders": len(_current_task.initial_state.pending_orders) - len(current_state.pending_orders),
+            "fulfilled_orders": fulfilled_orders,
+            "expired_orders": current_state.expired_orders_count,
         },
     }
 
@@ -164,9 +175,9 @@ async def run_baseline():
     NOTE: This runs synchronously in a thread pool to avoid blocking the event loop.
     Results are printed to the server log.
     """
+    import asyncio
     import os
     import sys
-    import asyncio
 
     if not os.getenv("OPENAI_API_KEY"):
         raise HTTPException(

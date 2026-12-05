@@ -1,31 +1,39 @@
 name: "WarehouseInventoryManagement"
-version: "1.0.0"
-description: "A production-grade environment simulating warehouse order fulfillment and supply chain management. Agents must manage inventory, reorders, and storage costs."
+version: "1.1.0"
+description: "A production-grade OpenEnv environment simulating single- and multi-warehouse order fulfillment, stochastic demand, supplier disruptions, and volumetric capacity management."
 tags:
   - logistics
   - optimization
   - pydantic
   - supply-chain
+  - reinforcement-learning
 
 observation_schema:
   type: "object"
   properties:
     day: {type: "integer"}
     inventory: {type: "object"}
+    warehouses: {type: "object"}
+    warehouse_capacities: {type: "object"}
+    warehouse_occupancies: {type: "object"}
     pending_orders: {type: "array"}
     upcoming_deliveries: {type: "array"}
     active_events: {type: "array"}
     balance: {type: "number"}
     warehouse_capacity: {type: "number"}
     current_occupancy: {type: "number"}
+    total_profit: {type: "number"}
+    over_capacity_penalties: {type: "number"}
 
 action_schema:
   type: "object"
   properties:
-    action_type: {type: "string", enum: ["fulfill_order", "reorder_stock", "wait"]}
+    action_type: {type: "string", enum: ["fulfill_order", "reorder_stock", "transfer_stock", "wait"]}
     order_id: {type: "string"}
     product_id: {type: "string"}
     quantity: {type: "integer"}
+    warehouse_id: {type: "string"}
+    target_warehouse_id: {type: "string"}
 
 tasks:
   - id: "task_1"
@@ -39,4 +47,10 @@ tasks:
     difficulty: "Hard"
   - id: "task_4"
     name: "Expert: Black Swan"
+    difficulty: "Expert"
+  - id: "task_5"
+    name: "Multi-Hub Distribution"
+    difficulty: "Hard"
+  - id: "task_6"
+    name: "Stochastic Supply & Demand"
     difficulty: "Expert"

@@ -5,3 +5,7 @@ pydantic-settings
 requests
 httpx
 openai
+numpy
+torch
+streamlit
+pandas

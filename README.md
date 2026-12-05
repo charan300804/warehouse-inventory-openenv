@@ -1,72 +1,68 @@
 # 🏭 Warehouse Inventory Management OpenEnv
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python&style=for-the-badge)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&style=for-the-badge)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+[![CI](https://github.com/charan300804/warehouse-inventory-openenv/actions/workflows/ci.yml/badge.svg)](https://github.com/charan300804/warehouse-inventory-openenv/actions/workflows/ci.yml)
 
-
-
-A **production-grade OpenEnv environment** for training and evaluating AI agents in a real-world logistics simulation.
+A **production-grade OpenEnv environment** for training and evaluating RL and LLM agents in a realistic single- and multi-warehouse logistics simulation with volumetric capacity constraints, stochastic demand arrivals, and supplier disruptions.
 
 ---
 
 ## 🚀 Overview
 
-This environment simulates a **Warehouse Management System (WMS)** where an agent acts as a logistics coordinator. The agent must balance:
-- **Order Fulfillment**: Shipping products to customers before deadlines.
-- **Supply Chain Management**: Reordering stock with varying lead times.
-- **Financial Optimization**: Managing cash flow and storage costs.
-- **Warehouse Constraints**: Operating within volumetric storage capacity limits.
+This environment simulates a **Warehouse Management System (WMS)** where an agent acts as a logistics coordinator balancing:
+- **Order Fulfillment**: Shipping products from the right warehouse hub before customer deadlines.
+- **Supply Chain & Lead Times**: Reordering stock across varying lead times (`3`, `7`, `14` days) under supplier disruption delays.
+- **Multi-Warehouse Rebalancing**: Transferring inventory across regional hubs (`transfer_stock`) to meet tight deadlines without overflowing local storage.
+- **Volumetric Storage & Cash Flow**: Managing cubic capacity (`-$5.00/cu` over-capacity surcharge per step, `-$0.05/cu` holding cost per step) and liquid capital.
+- **Stochastic Stress Episodes**: Handling dynamic incoming orders, supplier port congestion (`SUPPLIER_DISRUPTION`), demand spikes (`DEMAND_SPIKE`), and temporary capacity incidents (`WAREHOUSE_INCIDENT`).
 
 ---
 
 ## ⚙️ Environment Design
 
 ### Action Space
-The agent can perform the following actions:
-- `fulfill_order(order_id)` — Ships an item. Generates revenue but consumes inventory.
-- `reorder_stock(product_id, quantity)` — Purchases stock. Costs money and takes days to arrive.
-- `wait()` — Advances the simulation by 1 day. Deliveries arrive, orders may expire, and storage costs are applied.
+| Action | Parameters | Description |
+|---|---|---|
+| `fulfill_order` | `order_id`, optional `warehouse_id` | Ships an order from stock. Generates revenue (`price_per_unit × quantity`). |
+| `reorder_stock` | `product_id`, `quantity`, optional `warehouse_id` | Purchases stock (`base_cost × quantity`). Arrives after product lead time + any active disruption delay. |
+| `transfer_stock` | `product_id`, `quantity`, `warehouse_id`, `target_warehouse_id` | Transfers stock between regional hubs in multi-warehouse tasks (`$1.00 + $0.25 × qty` fee). |
+| `wait` | — | Advances simulation by 1 day: processes deliveries, stochastic arrivals/events, and expires overdue orders. |
 
 ### Observation Space
-The observation includes:
 | Field | Type | Description |
 |---|---|---|
-| `day` | int | Current simulation day |
-| `inventory` | dict | Stock levels per product (units) |
-| `pending_orders` | list | Customer orders with deadlines and quantities |
-| `upcoming_deliveries` | list | Orders currently in transit |
-| `active_events` | list | Currently active stochastic events |
-| `balance` | float | Current liquid capital ($) |
-| `warehouse_capacity` | float | Max cubic units the warehouse can hold |
-| `current_occupancy` | float | Current total cubic units in use |
+| `day` | `int` | Current simulation day |
+| `inventory` | `dict[str, int]` | Aggregate stock levels per product (units) |
+| `warehouses` | `dict[str, dict[str, int]]` | Per-warehouse stock levels (multi-hub tasks) |
+| `warehouse_capacities` | `dict[str, float]` | Per-warehouse volumetric limits (cu) |
+| `warehouse_occupancies` | `dict[str, float]` | Per-warehouse current cubic usage (cu) |
+| `pending_orders` | `list[Order]` | Customer orders with deadlines, prices, and optional target hub |
+| `upcoming_deliveries` | `list[Delivery]` | In-transit reorders with arrival days and destination hub |
+| `active_events` | `list[Event]` | Active demand spikes, supplier disruptions, and capacity incidents |
+| `balance` | `float` | Current liquid capital ($) |
+| `warehouse_capacity` | `float` | Total cubic capacity |
+| `current_occupancy` | `float` | Total cubic units currently stored |
+| `total_profit` | `float` | Net profit (`total_revenue - total_cost`) |
+| `over_capacity_penalties` | `float` | Cumulative over-capacity surcharges incurred ($) |
 
 ### Reward Function
-The environment provides a **dense reward signal**:
 | Event | Reward |
 |---|---|
-| Successful order fulfillment | +`price_per_unit × quantity` |
-| Expired order (deadline missed) | −$20 per order |
-| Storage holding cost | −$0.05 per cubic unit per step |
-| Over-capacity surcharge | −$5.00 per cubic unit over limit per step |
-| Invalid action | −$10 flat |
-| Reorder placed | −$1 (bookkeeping signal) |
-
-### Volumetric & Weight Constraints
-- **Product Volume**: Items occupy real cubic space (Widget C is 7.5× larger than Widget A).
-- **Warehouse Capacity**: Measured in cubic units — agents must optimize for space, not just unit count.
+| Successful order fulfillment | `+price_per_unit × quantity` |
+| Expired order (deadline missed) | `−$20.00` per order |
+| Storage holding cost | `−$0.05` per cubic unit per step |
+| Over-capacity surcharge | `−$5.00` per cubic unit over hub limit per step |
+| Invalid action | `−$10.00` flat |
+| Reorder placed | `−$1.00` bookkeeping signal |
+| Inter-warehouse transfer | `−($1.00 + $0.25 × quantity)` |
 
 ### Product Catalog
 | Product | Cost | Sale Price | Volume | Lead Time |
 |---|---|---|---|---|
-| Widget A | $10 | $20 | 2 cu | 3 days |
-| Widget B | $50 | $100 | 5 cu | 7 days |
-| Widget C | $200 | $450 | 15 cu | 14 days |
-
-### Dynamic Events
-The environment features **stochastic events** that fire at specific simulation days:
-- **Demand Spike** (day 5): Multiplier on product prices and order urgency.
-- **Logistics Delays**: Impacting reorder lead times.
-- **Warehouse Incidents**: Temporary reduction in effective capacity.
+| `widget_a` | $10 | $20 | 2 cu | 3 days |
+| `widget_b` | $50 | $100 | 5 cu | 7 days |
+| `widget_c` | $200 | $450 | 15 cu | 14 days |
 
 ---
 
@@ -78,41 +74,87 @@ The environment features **stochastic events** that fire at specific simulation 
 | **task_2** | 🟡 Medium | Low initial stock — reorder and manage lead times | $800 | 40 |
 | **task_3** | 🔴 Hard | Zero stock, luxury Widget C items, tiny 30 cu warehouse | $2,500 | 60 |
 | **task_4** | ⚫ Expert | High volume + volumetric limits + demand spike on day 5 | $5,000 | 80 |
+| **task_5** | 🔴 Hard | Multi-hub (`west`/`east`) distribution with tight 60 cu hub caps & transfers | $1,200 | 45 |
+| **task_6** | ⚫ Expert | Multi-hub stochastic demand arrivals, supplier disruptions & incidents | $2,500 | 60 |
+
+---
+
+## 🏆 Benchmark: Heuristic Baseline vs. PPO RL Policy
+
+Evaluated locally via `python evaluate_agents.py` (deterministic tasks evaluated at `seed=42`; stochastic `task_6` averaged across 5 seeds `42..46`) without external API keys:
+
+| Task | Difficulty | Policy | Total Reward | Net Profit ($) | Fill Rate | Over-Cap Penalty ($) | Grader Score |
+|---|---|---|---|---|---|---|---|
+| `task_1` | Easy | Heuristic Baseline | 220.65 | 220.65 | 100.00% | 0.00 | 1.0000 |
+| `task_1` | Easy | **PPO RL Policy** | 220.80 | 220.80 | 100.00% | 0.00 | **1.0000** |
+| `task_2` | Medium | Heuristic Baseline | 884.25 | 557.25 | 100.00% | 0.00 | 0.7876 |
+| `task_2` | Medium | **PPO RL Policy** | 884.25 | 557.25 | 100.00% | 0.00 | **0.7876** |
+| `task_3` | Hard | Heuristic Baseline | 2,135.00 | 1,337.00 | 40.00% | 0.00 | 0.4944 |
+| `task_3` | Hard | **PPO RL Policy** | 4,578.50 | 2,583.50 | 100.00% | 900.00 | **1.0000** |
+| `task_4` | Expert | Heuristic Baseline | 3,536.50 | 2,042.50 | 60.00% | 0.00 | 0.4659 |
+| `task_4` | Expert | **PPO RL Policy** | 6,334.25 | 3,836.25 | 100.00% | 0.00 | **0.8371** |
+| `task_5` | Hard | Heuristic Baseline | 1,037.10 | 452.10 | 80.00% | 0.00 | 0.5037 |
+| `task_5` | Hard | **PPO RL Policy** | 1,592.20 | 1,156.20 | 100.00% | 0.00 | **0.9744** |
+| `task_6` | Expert | Heuristic Baseline | 3,048.04 | 1,939.84 | 76.93% | 0.00 | 0.7642 |
+| `task_6` | Expert | **PPO RL Policy** | 3,152.48 | 1,939.28 | 75.67% | 0.00 | **0.7700** |
+| **MEAN** | **All** | **Heuristic Baseline** | **1,810.26** | **1,091.56** | **76.16%** | **0.00** | **0.6693** |
+| **MEAN** | **All** | **PPO RL Policy** | **2,793.75** | **1,715.55** | **95.94%** | **150.00** | **0.8948** |
+
+> **Key Takeaway:** The trained PyTorch PPO policy improves mean Grader Score from **0.6693 → 0.8948** (+33.7%), increases mean fill rate from **76.16% → 95.94%**, and raises mean net profit by **+57.2%**, learning pipelined lead-time reordering on `task_3`/`task_4` and cross-hub stock transfers on `task_5`.
 
 ---
 
 ## 🛠️ Setup & Usage
 
-### Local Development
+### 1. Local Installation
 ```bash
-# Clone the repo
 git clone https://github.com/charan300804/warehouse-inventory-openenv.git
 cd warehouse-inventory-openenv
-
-# Install dependencies
 pip install -r requirements.txt
+```
 
-# Start the server
+### 2. Run Unit & Integration Tests
+```bash
+pip install pytest ruff
+ruff check .
+pytest -v
+```
+
+### 3. Train & Evaluate RL Policy vs. Baseline (No API Keys Needed)
+```bash
+# Train PPO policy (saves checkpoints/ppo_warehouse.pt) and evaluate
+python rl_agent.py --train --episodes 360 --eval
+
+# Run local heuristic baseline
+python baseline.py --mode heuristic
+
+# Run side-by-side benchmark table (Heuristic vs. PPO)
+python evaluate_agents.py
+```
+
+### 4. Launch Visual Replay & Analytics Dashboard
+```bash
+streamlit run dashboard.py
+```
+Inspect daily decisions step-by-step, cash flow & net profit curves, volumetric capacity utilization, active stochastic events, and side-by-side policy comparisons.
+
+### 5. Run the FastAPI OpenEnv Server
+```bash
 python main.py
 # → Swagger UI available at: http://localhost:8000/docs
 ```
 
-### Running with Docker
+### 6. Running the Optional GPT-4o LLM Baseline
+```bash
+export OPENAI_API_KEY='sk-your-key-here'
+python main.py &
+python baseline.py --mode llm
+```
+
+### 7. Running with Docker
 ```bash
 docker build -t warehouse-env .
 docker run -p 8000:8000 warehouse-env
-```
-
-### Running the Baseline Agent (GPT-4o)
-```bash
-# Set your OpenAI API Key
-export OPENAI_API_KEY='sk-your-key-here'
-
-# Make sure the server is running first
-python main.py &
-
-# Run the baseline evaluation
-python baseline.py
 ```
 
 ---
@@ -123,49 +165,12 @@ python baseline.py
 |---|---|---|
 | `GET` | `/` | Health check and welcome message |
 | `GET` | `/docs` | Interactive Swagger UI |
-| `GET` | `/tasks` | List all tasks + action/observation JSON schemas |
-| `POST` | `/reset?task_id=<id>` | Reset environment for a specific task |
-| `POST` | `/step` | Submit one agent action |
-| `GET` | `/state` | Full internal state (with history log) |
-| `GET` | `/grader` | Score the current episode (0.0–1.0) |
-| `POST` | `/baseline` | Run the GPT-4o baseline agent (requires `OPENAI_API_KEY`) |
-
-### Example: Full Agent Loop
-```python
-import requests
-
-BASE = "http://localhost:8000"
-
-# 1. Reset for task_1
-obs = requests.post(f"{BASE}/reset?task_id=task_1").json()
-
-# 2. Agent loop
-done = False
-while not done:
-    # Your agent decides an action:
-    action = {"action_type": "fulfill_order", "order_id": obs["pending_orders"][0]["id"]}
-    # or: {"action_type": "reorder_stock", "product_id": "widget_a", "quantity": 10}
-    # or: {"action_type": "wait"}
-
-    resp = requests.post(f"{BASE}/step", json=action).json()
-    obs = resp["observation"]
-    done = resp["done"]
-    print(f"Day {obs['day']} | Reward: {resp['reward']} | Balance: ${obs['balance']:.2f}")
-
-# 3. Get final score
-result = requests.get(f"{BASE}/grader").json()
-print(f"Final Score: {result['score']:.4f}")
-```
-
----
-
-## 🧠 Evaluation
-
-The environment includes a programmatic grader that evaluates performance based on:
-- **Profitability** (70%): `total_profit / target_profit` (clamped to 1.0)
-- **Fulfillment Rate** (30%): `orders_fulfilled / total_orders`
-
-**Score range: 0.0 to 1.0**
+| `GET` | `/tasks` | List all 6 tasks + action/observation JSON schemas |
+| `POST` | `/reset?task_id=<id>&seed=<seed>` | Reset environment for a specific task (optional seed) |
+| `POST` | `/step` | Submit one agent action (`fulfill_order`, `reorder_stock`, `transfer_stock`, `wait`) |
+| `GET` | `/state` | Full internal state (with history log & step snapshots) |
+| `GET` | `/grader` | Score the current episode (`0.0–1.0`) |
+| `POST` | `/baseline` | Trigger `baseline.py` (requires `OPENAI_API_KEY`) |
 
 ---
 
@@ -173,42 +178,22 @@ The environment includes a programmatic grader that evaluates performance based 
 
 ```
 warehouse-inventory-openenv/
-├── main.py           # FastAPI server — all REST endpoints
-├── environment.py    # Core simulation engine (WarehouseEnv)
-├── models.py         # Pydantic v2 data models
-├── tasks.py          # Task definitions + WarehouseGrader
-├── baseline.py       # GPT-4o baseline agent
-├── openenv.yaml      # OpenEnv spec (schema, task list)
-├── requirements.txt  # Python dependencies
-└── Dockerfile        # Docker container config
+├── main.py                      # FastAPI server — REST endpoints
+├── environment.py               # Core simulation engine (WarehouseEnv)
+├── models.py                    # Pydantic v2 data models
+├── tasks.py                     # 6 benchmark tasks + WarehouseGrader
+├── baseline.py                  # HeuristicBaselineAgent + GPT-4o BaselineAgent
+├── rl_agent.py                  # PyTorch PPO actor-critic agent (--train / --eval)
+├── evaluate_agents.py           # Side-by-side benchmark script
+├── dashboard.py                 # Streamlit visual replay & analytics dashboard
+├── checkpoints/ppo_warehouse.pt # Pre-trained PPO checkpoint
+├── tests/                       # Comprehensive pytest suite
+├── .github/workflows/ci.yml     # GitHub Actions CI (ruff + pytest)
+├── pyproject.toml               # Pytest & Ruff configuration
+├── openenv.yaml                 # OpenEnv specification
+├── requirements.txt             # Python dependencies
+└── Dockerfile                   # Docker container config
 ```
-
----
-
-## 📦 Dependencies
-
-```
-fastapi
-uvicorn[standard]
-pydantic>=2.0
-pydantic-settings
-requests
-httpx
-openai
-```
-
----
-
-## 🤖 Building Your Own Agent
-
-Implement the loop:
-1. Call `POST /reset?task_id=<id>` → get initial `Observation`
-2. Observe the state (`inventory`, `balance`, `pending_orders`, `upcoming_deliveries`, `active_events`)
-3. Choose an action and call `POST /step`
-4. Repeat until `done == true`
-5. Call `GET /grader` for your final score
-
-Your agent can be rule-based, RL-trained, or LLM-powered — the REST interface is agent-agnostic.
 
 ---
 
